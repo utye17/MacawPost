@@ -12,6 +12,7 @@ import jp.utye.macawpost.data.StoredCredentials
 import jp.utye.macawpost.data.classifyError
 import jp.utye.macawpost.data.isTextFile
 import jp.utye.macawpost.upload.UploadManager
+import jp.utye.macawpost.upload.UploadDestination
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -133,9 +134,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.value = current.copy(copied = true)
     }
 
-    fun enqueueUploads(uris: List<Uri>) {
+    fun enqueueUploads(
+        uris: List<Uri>,
+        destination: UploadDestination = UploadDestination.FamilyFolder,
+    ) {
         viewModelScope.launch {
-            uploadManager.enqueue(uris)
+            uploadManager.enqueue(uris, destination)
         }
     }
 

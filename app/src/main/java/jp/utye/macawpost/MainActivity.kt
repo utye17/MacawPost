@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -61,6 +62,7 @@ import jp.utye.macawpost.R
 import jp.utye.macawpost.data.SharedEntry
 import jp.utye.macawpost.data.calculateOverallProgress
 import jp.utye.macawpost.upload.UploadItem
+import jp.utye.macawpost.upload.UploadDestination
 import jp.utye.macawpost.upload.UploadState
 import jp.utye.macawpost.upload.UploadStatus
 import jp.utye.macawpost.upload.isShownInUploadStatusArea
@@ -69,12 +71,15 @@ import jp.utye.macawpost.upload.uploadCompletionToastText
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private var pendingUploadUris: List<Uri> = emptyList()
+    private var pendingUploadDestination: UploadDestination = UploadDestination.FamilyFolder
+    private var pickerUploadDestination: UploadDestination = UploadDestination.FamilyFolder
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
-        viewModel.enqueueUploads(pendingUploadUris)
+        viewModel.enqueueUploads(pendingUploadUris, pendingUploadDestination)
         pendingUploadUris = emptyList()
+        pendingUploadDestination = UploadDestination.FamilyFolder
     }
 
     private val photoPicker = registerForActivityResult(
@@ -102,9 +107,10 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         ) {
             pendingUploadUris = uris
+            pendingUploadDestination = pickerUploadDestination
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.enqueueUploads(uris)
+            viewModel.enqueueUploads(uris, pickerUploadDestination)
         }
     }
 
@@ -143,7 +149,8 @@ class MainActivity : ComponentActivity() {
                         is AppState.Listing -> ListingScreen(
                             state = currentState,
                             uploadState = uploadState,
-                            onPickMedia = {
+                            onPickMedia = { destination ->
+                                pickerUploadDestination = destination
                                 photoPicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                                 )
@@ -244,7 +251,7 @@ private fun LoginScreen(
 private fun ListingScreen(
     state: AppState.Listing,
     uploadState: UploadState,
-    onPickMedia: () -> Unit,
+    onPickMedia: (UploadDestination) -> Unit,
     onRetryUpload: (String) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
@@ -274,12 +281,22 @@ private fun ListingScreen(
         }
         item(key = "upload_controls") {
             Button(
-                onClick = onPickMedia,
+                onClick = { onPickMedia(UploadDestination.FamilyFolder) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text("写真・動画を送る")
+            }
+            if (state.currentPath.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { onPickMedia(UploadDestination.Folder(state.currentPath)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Text("このフォルダに送る")
+                }
             }
             Row(
                 modifier = Modifier

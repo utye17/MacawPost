@@ -8,14 +8,18 @@ import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import jp.utye.macawpost.data.CredentialStore
 import jp.utye.macawpost.data.FileNameConflictException
+import jp.utye.macawpost.data.SmbError
 import jp.utye.macawpost.data.SmbRepository
 import jp.utye.macawpost.data.UploadHistoryRecord
 import jp.utye.macawpost.data.UploadHistoryStore
 import jp.utye.macawpost.data.UploadResult
 import jp.utye.macawpost.data.UploadSettingsStore
 import jp.utye.macawpost.data.ServerConfig
+import jp.utye.macawpost.data.buildDirectUploadPath
 import jp.utye.macawpost.data.buildUploadPath
+import jp.utye.macawpost.data.classifyError
 import jp.utye.macawpost.data.calculateOverallProgress
+import jp.utye.macawpost.upload.folderDestinationFailureMessage
 import java.io.IOException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -42,6 +46,11 @@ enum class UploadStatus {
     ALREADY_EXISTS,
 }
 
+sealed interface UploadDestination {
+    data object FamilyFolder : UploadDestination
+    data class Folder(val path: String) : UploadDestination
+}
+
 data class UploadItem(
     val id: String,
     val uri: Uri,
@@ -50,6 +59,7 @@ data class UploadItem(
     val status: UploadStatus = UploadStatus.WAITING,
     val bytesSent: Long = 0L,
     val errorMessage: String? = null,
+    val destination: UploadDestination = UploadDestination.FamilyFolder,
 )
 
 data class UploadState(
@@ -91,8 +101,11 @@ class UploadManager private constructor(context: Context) {
     )
     val completedEvents = mutableCompletedEvents.asSharedFlow()
 
-    suspend fun enqueue(uris: List<Uri>) {
-        val newItems = withContext(Dispatchers.IO) { uris.map(::readItemMetadata) }
+    suspend fun enqueue(
+        uris: List<Uri>,
+        destination: UploadDestination = UploadDestination.FamilyFolder,
+    ) {
+        val newItems = withContext(Dispatchers.IO) { uris.map { readItemMetadata(it, destination) } }
         mutableState.update { current -> current.recalculate(current.items + newItems) }
         if (newItems.isNotEmpty()) {
             startServiceForUploads()
@@ -145,13 +158,23 @@ class UploadManager private constructor(context: Context) {
                     .replace('/', '_')
                     .replace('\\', '_')
                     .ifBlank { "upload-${item.id}" }
+                val (remotePath, parentFoldersToCreate) = when (val destination = item.destination) {
+                    UploadDestination.FamilyFolder -> {
+                        buildUploadPath(dateFolder, safeName) to listOf(
+                            ServerConfig.UPLOAD_FOLDER_NAME,
+                            "${ServerConfig.UPLOAD_FOLDER_NAME}/$dateFolder",
+                        )
+                    }
+                    is UploadDestination.Folder ->
+                        buildDirectUploadPath(destination.path, safeName) to emptyList()
+                }
                 val result = repository.uploadFile(
                     username = credentials.username,
                     password = credentials.password,
                     contentResolver = appContext.contentResolver,
                     uri = item.uri,
-                    dateFolder = dateFolder,
-                    fileName = safeName,
+                    remotePath = remotePath,
+                    parentFoldersToCreate = parentFoldersToCreate,
                     expectedSize = item.sizeBytes,
                     onProgress = { sent -> updateItem(item.id) { it.copy(bytesSent = sent) } },
                 )
@@ -164,7 +187,7 @@ class UploadManager private constructor(context: Context) {
                         sourceUri = item.uri.toString(),
                         displayName = item.displayName,
                         sizeBytes = uploadedSize,
-                        remotePath = buildUploadPath(dateFolder, safeName),
+                        remotePath = remotePath,
                         sentAtEpochMillis = System.currentTimeMillis(),
                     ),
                 )
@@ -193,14 +216,14 @@ class UploadManager private constructor(context: Context) {
                     it.copy(
                         status = UploadStatus.FAILED,
                         bytesSent = 0L,
-                        errorMessage = error.messageForUpload(),
+                        errorMessage = error.messageForUpload(item.destination),
                     )
                 }
             }
         }
     }
 
-    private fun readItemMetadata(uri: Uri): UploadItem {
+    private fun readItemMetadata(uri: Uri, destination: UploadDestination): UploadItem {
         return try {
             var displayName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
             var sizeBytes: Long? = null
@@ -225,6 +248,7 @@ class UploadManager private constructor(context: Context) {
                 uri = uri,
                 displayName = displayName?.takeIf(String::isNotBlank) ?: "ファイル",
                 sizeBytes = sizeBytes,
+                destination = destination,
             )
         } catch (_: Exception) {
             UploadItem(
@@ -234,6 +258,7 @@ class UploadManager private constructor(context: Context) {
                 sizeBytes = null,
                 status = UploadStatus.FAILED,
                 errorMessage = "ファイル情報を読み込めませんでした。",
+                destination = destination,
             )
         }
     }
@@ -295,8 +320,12 @@ class UploadManager private constructor(context: Context) {
         )
     }
 
-    private fun Exception.messageForUpload(): String = when (this) {
-        is FileNameConflictException -> message ?: "同名の別のファイルがあります。"
+    private fun Exception.messageForUpload(destination: UploadDestination): String = when {
+        this is FileNameConflictException -> message ?: "同名の別のファイルがあります。"
+        destination is UploadDestination.Folder ->
+            folderDestinationFailureMessage(classifyError(this))
+                ?: message?.takeIf(String::isNotBlank)
+                ?: "送信に失敗しました。接続を確認して再試行してください。"
         else -> message?.takeIf(String::isNotBlank)
             ?: "送信に失敗しました。接続を確認して再試行してください。"
     }

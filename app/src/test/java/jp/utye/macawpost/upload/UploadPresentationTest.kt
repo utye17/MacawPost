@@ -1,5 +1,6 @@
 package jp.utye.macawpost.upload
 
+import jp.utye.macawpost.data.SmbError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,5 +28,19 @@ class UploadPresentationTest {
             "送信済み（同じファイルあり）：photo.jpg",
             uploadCompletionToastText("photo.jpg", alreadyExists = true),
         )
+    }
+
+    @Test
+    fun showsFolderWritePermissionMessageForAuthenticationFailure() {
+        assertEquals(
+            "このフォルダには送れませんでした。書き込み権限がない可能性があります。",
+            folderDestinationFailureMessage(SmbError.AuthenticationFailure),
+        )
+    }
+
+    @Test
+    fun leavesOtherFolderFailuresToExistingHandling() {
+        assertEquals(null, folderDestinationFailureMessage(SmbError.Unreachable))
+        assertEquals(null, folderDestinationFailureMessage(SmbError.Other))
     }
 }

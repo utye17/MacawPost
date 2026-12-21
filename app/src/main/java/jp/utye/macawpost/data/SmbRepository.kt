@@ -163,19 +163,17 @@ class SmbRepository {
         password: String,
         contentResolver: ContentResolver,
         uri: Uri,
-        dateFolder: String,
-        fileName: String,
+        remotePath: String,
+        parentFoldersToCreate: List<String>,
         expectedSize: Long?,
         onProgress: (Long) -> Unit,
     ): UploadResult = withContext(Dispatchers.IO) {
-        val remotePath = buildUploadPath(dateFolder, fileName)
         SMBClient().use { client ->
             client.connect(ServerConfig.HOST).use { connection ->
                 val authentication = AuthenticationContext(username, password.toCharArray(), null)
                 connection.authenticate(authentication).use { session ->
                     (session.connectShare(ServerConfig.SHARE_NAME) as DiskShare).use { share ->
-                        ensureDirectory(share, ServerConfig.UPLOAD_FOLDER_NAME)
-                        ensureDirectory(share, "${ServerConfig.UPLOAD_FOLDER_NAME}/$dateFolder")
+                        parentFoldersToCreate.forEach { folder -> ensureDirectory(share, folder) }
 
                         if (share.fileExists(remotePath)) {
                             val localSize = expectedSize ?: contentResolver.openInputStream(uri)?.use(::countBytes)

@@ -13,6 +13,14 @@ class UploadProgressTest {
     }
 
     @Test
+    fun buildsDirectUploadPathInSelectedFolder() {
+        assertEquals(
+            "写真/旅行/IMG_0001.jpg",
+            buildDirectUploadPath("写真/旅行", "IMG_0001.jpg"),
+        )
+    }
+
+    @Test
     fun progressIsZeroAtStartAndForEmptyTotal() {
         assertEquals(0f, calculateOverallProgress(0L, 100L))
         assertEquals(0f, calculateOverallProgress(0L, 0L))
