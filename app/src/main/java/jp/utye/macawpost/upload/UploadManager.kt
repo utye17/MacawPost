@@ -26,7 +26,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +69,11 @@ data class UploadState(
         get() = items.any { it.status == UploadStatus.WAITING || it.status == UploadStatus.UPLOADING }
 }
 
+data class CompletedUpload(
+    val displayName: String,
+    val alreadyExists: Boolean,
+)
+
 class UploadManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val credentialStore = CredentialStore(appContext)
@@ -78,6 +85,11 @@ class UploadManager private constructor(context: Context) {
     private var processingJob: Job? = null
     private val mutableState = MutableStateFlow(UploadState(wifiOnly = settingsStore.wifiOnly))
     val state = mutableState.asStateFlow()
+    private val mutableCompletedEvents = MutableSharedFlow<CompletedUpload>(
+        replay = 0,
+        extraBufferCapacity = 64,
+    )
+    val completedEvents = mutableCompletedEvents.asSharedFlow()
 
     suspend fun enqueue(uris: List<Uri>) {
         val newItems = withContext(Dispatchers.IO) { uris.map(::readItemMetadata) }
@@ -168,6 +180,12 @@ class UploadManager private constructor(context: Context) {
                         errorMessage = null,
                     )
                 }
+                mutableCompletedEvents.tryEmit(
+                    CompletedUpload(
+                        displayName = item.displayName,
+                        alreadyExists = result is UploadResult.SameSizeFileAlreadyExists,
+                    ),
+                )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

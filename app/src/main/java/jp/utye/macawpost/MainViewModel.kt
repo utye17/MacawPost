@@ -49,6 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = SmbRepository()
     private val uploadManager = UploadManager.getInstance(application)
     val uploadState = uploadManager.state
+    val completedUploadEvents = uploadManager.completedEvents
     private val mutableState = MutableStateFlow<AppState>(AppState.Loading)
     val state = mutableState.asStateFlow()
 

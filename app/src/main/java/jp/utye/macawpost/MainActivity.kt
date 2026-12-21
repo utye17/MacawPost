@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,16 +49,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import jp.utye.macawpost.R
 import jp.utye.macawpost.data.SharedEntry
 import jp.utye.macawpost.data.calculateOverallProgress
 import jp.utye.macawpost.upload.UploadItem
 import jp.utye.macawpost.upload.UploadState
 import jp.utye.macawpost.upload.UploadStatus
+import jp.utye.macawpost.upload.isShownInUploadStatusArea
+import jp.utye.macawpost.upload.uploadCompletionToastText
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -108,6 +115,19 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsStateWithLifecycle()
                     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    val context = LocalContext.current
+                    LaunchedEffect(viewModel, lifecycleOwner) {
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            viewModel.completedUploadEvents.collect { event ->
+                                Toast.makeText(
+                                    context,
+                                    uploadCompletionToastText(event.displayName, event.alreadyExists),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
                     BackHandler(
                         enabled = state is AppState.TextView ||
                             (state as? AppState.Listing)?.currentPath?.isNotEmpty() == true,
@@ -231,6 +251,7 @@ private fun ListingScreen(
     onEntryClick: (SharedEntry) -> Unit,
     onNavigateUp: () -> Unit,
 ) {
+    val shownUploadItems = uploadState.items.filter { isShownInUploadStatusArea(it.status) }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item(key = "folder_header") {
             Row(
@@ -271,7 +292,7 @@ private fun ListingScreen(
                 Switch(checked = uploadState.wifiOnly, onCheckedChange = onWifiOnlyChange)
             }
         }
-        if (uploadState.items.isNotEmpty()) {
+        if (shownUploadItems.isNotEmpty()) {
             item(key = "upload_progress") {
                 Column(
                     modifier = Modifier
@@ -289,7 +310,7 @@ private fun ListingScreen(
                     )
                 }
             }
-            items(uploadState.items, key = { "upload:${it.id}" }) { item ->
+            items(shownUploadItems, key = { "upload:${it.id}" }) { item ->
                 UploadItemRow(item, onRetryUpload)
             }
         }
