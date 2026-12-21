@@ -1,0 +1,63 @@
+# MacawPost: タグを打ったらGitHub ActionsでビルドしてReleaseにAPKを添付する
+# 事前に必要なもの: repo の Settings > Secrets and variables > Actions に
+# DEBUG_KEYSTORE_BASE64（共通debug鍵のbase64）を登録する。未登録だと署名が毎回変わり
+# 上書きインストールできなくなるため、その場合はワークフローを停止する。
+name: Build debug APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::DEBUG_KEYSTORE_BASE64 secret is not set. Without it the APK signature changes every build and update-installs will fail."
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+
+      - name: Test and build debug APK
+        run: ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Collect APK
+        run: |
+          cp app/build/outputs/apk/debug/macawpost-*.apk .
+          ls -lh macawpost-*.apk
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: macawpost-apk
+          path: macawpost-*.apk
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" macawpost-*.apk \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
