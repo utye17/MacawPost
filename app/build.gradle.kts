@@ -9,7 +9,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "0.2.0"
+val appVersionName = "0.2.1"
 
 android {
     namespace = "jp.utye.macawpost"
@@ -19,7 +19,7 @@ android {
         applicationId = "jp.utye.macawpost"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = appVersionName
     }
 
