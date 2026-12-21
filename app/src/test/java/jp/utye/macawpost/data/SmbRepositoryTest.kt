@@ -10,6 +10,34 @@ import org.junit.Test
 
 class SmbRepositoryTest {
     @Test
+    fun supportedTextExtensionsAreCaseInsensitive() {
+        listOf("txt", "md", "log", "csv", "json", "xml", "yml", "yaml", "ini", "properties")
+            .forEach { extension ->
+                assertEquals(true, isTextFile("file.$extension"))
+                assertEquals(true, isTextFile("FILE.${extension.uppercase()}"))
+            }
+    }
+
+    @Test
+    fun unsupportedExtensionsAreNotTextFiles() {
+        listOf("jpg", "pdf", "zip", "exe", "text", "").forEach { extension ->
+            assertEquals(false, isTextFile("file.$extension"))
+        }
+    }
+
+    @Test
+    fun extensionlessAndDotPrefixedNamesAreNotTextFiles() {
+        listOf("README", ".txt", ".", "file.", "").forEach { fileName ->
+            assertEquals(false, isTextFile(fileName))
+        }
+    }
+
+    @Test
+    fun dotPrefixedNameWithRegularExtensionIsTextFile() {
+        assertEquals(true, isTextFile(".config.json"))
+    }
+
+    @Test
     fun logonFailureStatusIsAuthenticationFailure() {
         assertEquals(SmbError.AuthenticationFailure, classifyNtStatus(NtStatus.STATUS_LOGON_FAILURE))
     }

@@ -26,6 +26,11 @@ data class SharedEntry(
     val sizeBytes: Long,
 )
 
+data class TextFileContent(
+    val text: String,
+    val truncated: Boolean,
+)
+
 sealed interface UploadResult {
     data class Uploaded(val bytes: Long) : UploadResult
     data class SameSizeFileAlreadyExists(val bytes: Long) : UploadResult
@@ -65,13 +70,20 @@ fun classifyError(error: Throwable): SmbError {
 
 class SmbRepository {
     suspend fun listRoot(username: String, password: String): List<SharedEntry> =
+        listEntries(username, password, "")
+
+    suspend fun listEntries(
+        username: String,
+        password: String,
+        path: String,
+    ): List<SharedEntry> =
         withContext(Dispatchers.IO) {
             SMBClient().use { client ->
                 client.connect(ServerConfig.HOST).use { connection ->
                     val authentication = AuthenticationContext(username, password.toCharArray(), null)
                     connection.authenticate(authentication).use { session ->
                         (session.connectShare(ServerConfig.SHARE_NAME) as DiskShare).use { share ->
-                            share.list("").mapNotNull { item ->
+                            share.list(path.trim('/')).mapNotNull { item ->
                                 val name = item.fileName
                                 if (name == "." || name == "..") {
                                     null
@@ -91,6 +103,60 @@ class SmbRepository {
                 }
             }
         }
+
+    suspend fun readTextFile(
+        username: String,
+        password: String,
+        path: String,
+        maxBytes: Int = 1_048_576,
+    ): TextFileContent = withContext(Dispatchers.IO) {
+        require(maxBytes in 0 until Int.MAX_VALUE) { "maxBytes must be between 0 and Int.MAX_VALUE - 1" }
+        SMBClient().use { client ->
+            client.connect(ServerConfig.HOST).use { connection ->
+                val authentication = AuthenticationContext(username, password.toCharArray(), null)
+                connection.authenticate(authentication).use { session ->
+                    (session.connectShare(ServerConfig.SHARE_NAME) as DiskShare).use { share ->
+                        share.openFile(
+                            path.trim('/'),
+                            EnumSet.of(AccessMask.GENERIC_READ),
+                            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                            EnumSet.of(
+                                SMB2ShareAccess.FILE_SHARE_READ,
+                                SMB2ShareAccess.FILE_SHARE_WRITE,
+                                SMB2ShareAccess.FILE_SHARE_DELETE,
+                            ),
+                            SMB2CreateDisposition.FILE_OPEN,
+                            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+                        ).use { file ->
+                            val bytes = file.getInputStream().use { input ->
+                                val output = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(minOf(8192, maxBytes + 1))
+                                var remaining = maxBytes + 1
+                                while (remaining > 0) {
+                                    val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                                    if (count < 0) break
+                                    if (count == 0) {
+                                        val nextByte = input.read()
+                                        if (nextByte < 0) break
+                                        output.write(nextByte)
+                                        remaining--
+                                    } else {
+                                        output.write(buffer, 0, count)
+                                        remaining -= count
+                                    }
+                                }
+                                output.toByteArray()
+                            }
+                            TextFileContent(
+                                text = String(bytes, 0, minOf(bytes.size, maxBytes), Charsets.UTF_8),
+                                truncated = bytes.size > maxBytes,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun uploadFile(
         username: String,

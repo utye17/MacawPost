@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
@@ -21,6 +22,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.Image
@@ -42,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,6 +108,12 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsStateWithLifecycle()
                     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+                    BackHandler(
+                        enabled = state is AppState.TextView ||
+                            (state as? AppState.Listing)?.currentPath?.isNotEmpty() == true,
+                    ) {
+                        viewModel.goBack()
+                    }
                     when (val currentState = state) {
                         AppState.Loading -> LoadingScreen()
                         is AppState.Login -> LoginScreen(
@@ -118,6 +131,13 @@ class MainActivity : ComponentActivity() {
                             onRetryUpload = viewModel::retryUpload,
                             onWifiOnlyChange = viewModel::setWifiOnly,
                             onRetry = viewModel::retryListing,
+                            onEntryClick = viewModel::openEntry,
+                            onNavigateUp = viewModel::goBack,
+                        )
+                        is AppState.TextView -> TextViewScreen(
+                            state = currentState,
+                            onBack = viewModel::goBack,
+                            onCopy = viewModel::markTextCopied,
                         )
                     }
                 }
@@ -208,8 +228,29 @@ private fun ListingScreen(
     onRetryUpload: (String) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
+    onEntryClick: (SharedEntry) -> Unit,
+    onNavigateUp: () -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item(key = "folder_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    state.currentPath.substringAfterLast('/').ifEmpty { "ホーム" },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (state.currentPath.isNotEmpty()) {
+                    Button(onClick = onNavigateUp) {
+                        Text("← 上へ")
+                    }
+                }
+            }
+        }
         item(key = "upload_controls") {
             Button(
                 onClick = onPickMedia,
@@ -276,8 +317,19 @@ private fun ListingScreen(
                     }
                 }
             }
-            else -> items(state.entries, key = { "entry:${it.name}" }) { entry ->
-                EntryRow(entry)
+            else -> {
+                state.notice?.let { notice ->
+                    item(key = "listing_notice") {
+                        Text(
+                            notice,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(state.entries, key = { "entry:${it.name}" }) { entry ->
+                    EntryRow(entry, onClick = { onEntryClick(entry) })
+                }
             }
         }
     }
@@ -331,10 +383,11 @@ private fun UploadItemRow(item: UploadItem, onRetry: (String) -> Unit) {
 }
 
 @Composable
-private fun EntryRow(entry: SharedEntry) {
+private fun EntryRow(entry: SharedEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -354,6 +407,73 @@ private fun EntryRow(entry: SharedEntry) {
         )
         if (!entry.isDirectory) {
             Text(entry.sizeBytes.asFileSize())
+        }
+    }
+}
+
+@Composable
+private fun TextViewScreen(
+    state: AppState.TextView,
+    onBack: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(onClick = onBack) {
+                Text("← 戻る")
+            }
+            Text(
+                state.name,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        Button(
+            onClick = {
+                state.content?.let { clipboard.setText(AnnotatedString(it)) }
+                onCopy()
+            },
+            enabled = state.content != null,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Text("全部コピー")
+        }
+        if (state.copied) {
+            Text(
+                "コピーしました",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        when {
+            state.isLoading -> CircularProgressIndicator(modifier = Modifier.padding(24.dp))
+            state.errorMessage != null -> Text(
+                state.errorMessage,
+                modifier = Modifier.padding(24.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
+            state.content != null -> SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(state.content)
+                    if (state.truncated) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text("ファイルが大きいため、先頭だけを表示しています（以下省略）")
+                    }
+                }
+            }
         }
     }
 }
