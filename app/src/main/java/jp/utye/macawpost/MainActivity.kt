@@ -1,9 +1,17 @@
 package jp.utye.macawpost
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,9 +47,52 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jp.utye.macawpost.R
 import jp.utye.macawpost.data.SharedEntry
+import jp.utye.macawpost.data.calculateOverallProgress
+import jp.utye.macawpost.upload.UploadItem
+import jp.utye.macawpost.upload.UploadState
+import jp.utye.macawpost.upload.UploadStatus
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private var pendingUploadUris: List<Uri> = emptyList()
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.enqueueUploads(pendingUploadUris)
+        pendingUploadUris = emptyList()
+    }
+
+    private val photoPicker = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        val hasNonPersistableUri = uris.any { uri ->
+            try {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                false
+            } catch (_: SecurityException) {
+                true
+            }
+        }
+        if (hasNonPersistableUri) {
+            Toast.makeText(
+                this,
+                "一部の写真・動画のアクセス権を保存できませんでした。送信中はアプリを終了しないでください。",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingUploadUris = uris
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.enqueueUploads(uris)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +100,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsStateWithLifecycle()
+                    val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
                     when (val currentState = state) {
                         AppState.Loading -> LoadingScreen()
                         is AppState.Login -> LoginScreen(
@@ -56,6 +109,14 @@ class MainActivity : ComponentActivity() {
                         )
                         is AppState.Listing -> ListingScreen(
                             state = currentState,
+                            uploadState = uploadState,
+                            onPickMedia = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                )
+                            },
+                            onRetryUpload = viewModel::retryUpload,
+                            onWifiOnlyChange = viewModel::setWifiOnly,
                             onRetry = viewModel::retryListing,
                         )
                     }
@@ -142,47 +203,127 @@ private fun LoginScreen(
 @Composable
 private fun ListingScreen(
     state: AppState.Listing,
+    uploadState: UploadState,
+    onPickMedia: () -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onWifiOnlyChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
-    var showUploadNotice by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxSize()) {
-        Button(
-            onClick = { showUploadNotice = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            Text("写真・動画を送る")
-        }
-        if (showUploadNotice) {
-            Text(
-                "次のフェーズで実装します",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-        when {
-            state.isLoading -> Column(
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item(key = "upload_controls") {
+            Button(
+                onClick = onPickMedia,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                CircularProgressIndicator()
-                Spacer(modifier = Modifier.height(12.dp))
-                Text("読み込んでいます")
+                Text("写真・動画を送る")
             }
-            state.errorMessage != null -> Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(state.errorMessage, color = MaterialTheme.colorScheme.error)
-                Button(onClick = onRetry) {
-                    Text("再試行")
+                Text("Wi-Fi の時だけ送る")
+                Switch(checked = uploadState.wifiOnly, onCheckedChange = onWifiOnlyChange)
+            }
+        }
+        if (uploadState.items.isNotEmpty()) {
+            item(key = "upload_progress") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "送信状況 ${uploadState.sentBytes.asFileSize()} / ${uploadState.totalBytes.asFileSize()}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { uploadState.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(state.entries, key = SharedEntry::name) { entry ->
-                    EntryRow(entry)
+            items(uploadState.items, key = { "upload:${it.id}" }) { item ->
+                UploadItemRow(item, onRetryUpload)
+            }
+        }
+        when {
+            state.isLoading -> item(key = "listing_loading") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("読み込んでいます")
+                }
+            }
+            state.errorMessage != null -> item(key = "listing_error") {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(state.errorMessage, color = MaterialTheme.colorScheme.error)
+                    Button(onClick = onRetry) {
+                        Text("再試行")
+                    }
+                }
+            }
+            else -> items(state.entries, key = { "entry:${it.name}" }) { entry ->
+                EntryRow(entry)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UploadItemRow(item: UploadItem, onRetry: (String) -> Unit) {
+    val statusText = when (item.status) {
+        UploadStatus.WAITING -> "待機中"
+        UploadStatus.UPLOADING -> {
+            val percent = if (item.sizeBytes != null && item.sizeBytes > 0L) {
+                (calculateOverallProgress(item.bytesSent, item.sizeBytes) * 100).toInt()
+            } else {
+                0
+            }
+            "送信中 $percent%"
+        }
+        UploadStatus.COMPLETED -> "完了"
+        UploadStatus.FAILED -> item.errorMessage ?: "失敗しました"
+        UploadStatus.WIFI_WAITING -> "Wi-Fi待ち"
+        UploadStatus.ALREADY_EXISTS -> "送信済み（同じファイルあり）"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(item.displayName, style = MaterialTheme.typography.bodyLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                statusText,
+                color = if (item.status == UploadStatus.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.weight(1f),
+            )
+            if (item.status == UploadStatus.FAILED || item.status == UploadStatus.WIFI_WAITING) {
+                Button(onClick = { onRetry(item.id) }) {
+                    Text("送り直し")
                 }
             }
         }

@@ -1,15 +1,22 @@
 package jp.utye.macawpost.data
 
+import android.content.ContentResolver
+import android.net.Uri
 import com.hierynomus.mserref.NtStatus
+import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.auth.AuthenticationContext
-import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.share.DiskShare
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.EnumSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -18,6 +25,11 @@ data class SharedEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long,
 )
+
+sealed interface UploadResult {
+    data class Uploaded(val bytes: Long) : UploadResult
+    data class SameSizeFileAlreadyExists(val bytes: Long) : UploadResult
+}
 
 sealed interface SmbError {
     data object AuthenticationFailure : SmbError
@@ -79,4 +91,113 @@ class SmbRepository {
                 }
             }
         }
+
+    suspend fun uploadFile(
+        username: String,
+        password: String,
+        contentResolver: ContentResolver,
+        uri: Uri,
+        dateFolder: String,
+        fileName: String,
+        expectedSize: Long?,
+        onProgress: (Long) -> Unit,
+    ): UploadResult = withContext(Dispatchers.IO) {
+        val remotePath = buildUploadPath(dateFolder, fileName)
+        SMBClient().use { client ->
+            client.connect(ServerConfig.HOST).use { connection ->
+                val authentication = AuthenticationContext(username, password.toCharArray(), null)
+                connection.authenticate(authentication).use { session ->
+                    (session.connectShare(ServerConfig.SHARE_NAME) as DiskShare).use { share ->
+                        ensureDirectory(share, ServerConfig.UPLOAD_FOLDER_NAME)
+                        ensureDirectory(share, "${ServerConfig.UPLOAD_FOLDER_NAME}/$dateFolder")
+
+                        if (share.fileExists(remotePath)) {
+                            val localSize = expectedSize ?: contentResolver.openInputStream(uri)?.use(::countBytes)
+                                ?: throw IOException("ファイルを開けませんでした。")
+                            return@withContext verifyExistingFile(share, remotePath, localSize)
+                        }
+
+                        var createdRemoteFile = false
+                        var completed = false
+                        try {
+                            val file = try {
+                                share.openFile(
+                                    remotePath,
+                                    EnumSet.of(AccessMask.GENERIC_WRITE),
+                                    EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                                    EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                                    SMB2CreateDisposition.FILE_CREATE,
+                                    EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+                                )
+                            } catch (error: SMBApiException) {
+                                if (share.fileExists(remotePath)) {
+                                    val localSize = expectedSize
+                                        ?: contentResolver.openInputStream(uri)?.use(::countBytes)
+                                        ?: throw IOException("ファイルを開けませんでした。")
+                                    return@withContext verifyExistingFile(share, remotePath, localSize)
+                                }
+                                throw error
+                            }
+                            createdRemoteFile = true
+                            var bytesWritten = 0L
+                            file.use {
+                                file.getOutputStream().use { output ->
+                                    val input = contentResolver.openInputStream(uri)
+                                        ?: throw IOException("ファイルを開けませんでした。")
+                                    input.use { stream ->
+                                        val buffer = ByteArray(128 * 1024)
+                                        while (true) {
+                                            val count = stream.read(buffer)
+                                            if (count < 0) break
+                                            output.write(buffer, 0, count)
+                                            bytesWritten += count
+                                            onProgress(bytesWritten)
+                                        }
+                                    }
+                                }
+                            }
+                            val remoteSize = share.getFileInformation(remotePath).standardInformation.endOfFile
+                            if (remoteSize != bytesWritten || (expectedSize != null && bytesWritten != expectedSize)) {
+                                throw IOException("送信したファイルのサイズを確認できませんでした。")
+                            }
+                            completed = true
+                            UploadResult.Uploaded(bytesWritten)
+                        } finally {
+                            if (createdRemoteFile && !completed) {
+                                runCatching { share.rm(remotePath) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyExistingFile(share: DiskShare, path: String, localSize: Long): UploadResult {
+        val remoteSize = share.getFileInformation(path).standardInformation.endOfFile
+        if (remoteSize == localSize) return UploadResult.SameSizeFileAlreadyExists(localSize)
+        throw FileNameConflictException()
+    }
+
+    private fun ensureDirectory(share: DiskShare, path: String) {
+        if (!share.folderExists(path)) {
+            try {
+                share.mkdir(path)
+            } catch (error: SMBApiException) {
+                if (!share.folderExists(path)) throw error
+            }
+        }
+    }
+
+    private fun countBytes(input: java.io.InputStream): Long {
+        val buffer = ByteArray(128 * 1024)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return total
+            total += count
+        }
+    }
 }
+
+class FileNameConflictException : IOException("同名の別のファイルがあります。")

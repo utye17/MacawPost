@@ -1,6 +1,7 @@
 package jp.utye.macawpost
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import jp.utye.macawpost.data.CredentialStore
@@ -9,6 +10,7 @@ import jp.utye.macawpost.data.SmbError
 import jp.utye.macawpost.data.SmbRepository
 import jp.utye.macawpost.data.StoredCredentials
 import jp.utye.macawpost.data.classifyError
+import jp.utye.macawpost.upload.UploadManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -31,6 +33,8 @@ sealed interface AppState {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val credentialStore = CredentialStore(application)
     private val repository = SmbRepository()
+    private val uploadManager = UploadManager.getInstance(application)
+    val uploadState = uploadManager.state
     private val mutableState = MutableStateFlow<AppState>(AppState.Loading)
     val state = mutableState.asStateFlow()
 
@@ -70,6 +74,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mutableState.value = previousState.copy(errorMessage = error.messageForUser())
             }
         }
+    }
+
+    fun enqueueUploads(uris: List<Uri>) {
+        viewModelScope.launch {
+            uploadManager.enqueue(uris)
+        }
+    }
+
+    fun retryUpload(itemId: String) {
+        uploadManager.retry(itemId)
+    }
+
+    fun setWifiOnly(enabled: Boolean) {
+        uploadManager.setWifiOnly(enabled)
     }
 
     private fun connect(credentials: StoredCredentials, isSavedCredentials: Boolean) {
