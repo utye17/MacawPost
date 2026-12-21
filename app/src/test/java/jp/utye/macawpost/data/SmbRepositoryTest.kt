@@ -1,5 +1,6 @@
 package jp.utye.macawpost.data
 
+import com.hierynomus.mserref.NtStatus
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -8,6 +9,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SmbRepositoryTest {
+    @Test
+    fun logonFailureStatusIsAuthenticationFailure() {
+        assertEquals(SmbError.AuthenticationFailure, classifyNtStatus(NtStatus.STATUS_LOGON_FAILURE))
+    }
+
+    @Test
+    fun accessDeniedStatusIsAuthenticationFailure() {
+        assertEquals(SmbError.AuthenticationFailure, classifyNtStatus(NtStatus.STATUS_ACCESS_DENIED))
+    }
+
+    @Test
+    fun badNetworkNameStatusIsShareNotFound() {
+        assertEquals(SmbError.ShareNotFound, classifyNtStatus(NtStatus.STATUS_BAD_NETWORK_NAME))
+    }
+
+    @Test
+    fun unrelatedNtStatusIsNotClassified() {
+        assertEquals(null, classifyNtStatus(NtStatus.STATUS_SUCCESS))
+    }
+
     @Test
     fun unknownHostIsUnreachable() {
         assertEquals(SmbError.Unreachable, classifyError(UnknownHostException()))

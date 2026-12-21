@@ -94,7 +94,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun Exception.messageForUser(): String = classifyError(this).messageForUser()
 
     private fun SmbError.messageForUser(): String = when (this) {
-        SmbError.AuthenticationFailure -> "パスワードが違うみたいです。ユーザー名とパスワードを確認してください。"
+        SmbError.AuthenticationFailure -> "ユーザー名かパスワードが違うみたいです。入力した内容を確認してください。"
         SmbError.Unreachable -> "サーバーに届きません。家のWi-Fiに接続されているか確認してください。"
         SmbError.ShareNotFound -> "共有が見つかりません。"
         SmbError.Other -> "エラーが発生しました。時間をおいて再試行してください。"

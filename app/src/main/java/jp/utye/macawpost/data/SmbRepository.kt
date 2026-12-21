@@ -26,15 +26,20 @@ sealed interface SmbError {
     data object Other : SmbError
 }
 
+fun classifyNtStatus(status: NtStatus): SmbError? =
+    when (status) {
+        NtStatus.STATUS_LOGON_FAILURE,
+        NtStatus.STATUS_ACCESS_DENIED,
+        -> SmbError.AuthenticationFailure
+        NtStatus.STATUS_BAD_NETWORK_NAME -> SmbError.ShareNotFound
+        else -> null
+    }
+
 fun classifyError(error: Throwable): SmbError {
     var cause: Throwable? = error
     while (cause != null) {
         when (cause) {
-            is SMBApiException -> when (cause.status) {
-                NtStatus.STATUS_LOGON_FAILURE -> return SmbError.AuthenticationFailure
-                NtStatus.STATUS_BAD_NETWORK_NAME -> return SmbError.ShareNotFound
-                else -> Unit
-            }
+            is SMBApiException -> classifyNtStatus(cause.status)?.let { return it }
             is UnknownHostException,
             is ConnectException,
             is SocketTimeoutException,
