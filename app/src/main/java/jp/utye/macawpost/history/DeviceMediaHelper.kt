@@ -1,11 +1,13 @@
 package jp.utye.macawpost.history
 
+import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.net.toUri
+import jp.utye.macawpost.data.UploadHistoryRecord
 
 sealed interface DeleteRequestPreparation {
     data class Ready(
@@ -20,7 +22,7 @@ sealed interface DeleteRequestPreparation {
 object DeviceMediaHelper {
     /**
      * 履歴に記録された sourceUri から MediaStore の実体 URI への解決を試みる。
-     * Photo Picker URI (content://media/picker/...) の場合は Android 10+ で MediaStore.getMediaUri を使う。
+     * 既存の存在確認向けであり、履歴情報との照合は行わない。
      */
     fun resolveMediaStoreUri(context: Context, sourceUriString: String): Uri? {
         val uri = runCatching { sourceUriString.toUri() }.getOrNull() ?: return null
@@ -29,15 +31,38 @@ object DeviceMediaHelper {
         if (isDirectMediaStoreUri(uri)) {
             return uri
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolved = runCatching {
-                MediaStore.getMediaUri(context, uri)
-            }.getOrNull()
-            if (resolved != null && resolved.scheme == "content") {
+        return resolveUnverifiedPickerUri(context, uri)
+    }
+
+    /**
+     * 削除向け解決。保存済みURIや間接解決したURIは、履歴の名前とサイズで照合する。
+     */
+    fun resolveMediaStoreUri(context: Context, record: UploadHistoryRecord): Uri? {
+        val sourceUri = runCatching { record.sourceUri.toUri() }.getOrNull() ?: return null
+        if (sourceUri.scheme != "content") return null
+
+        val storedUri = record.mediaStoreUri
+            ?.let { runCatching { it.toUri() }.getOrNull() }
+            ?.takeIf { it.scheme == "content" && isDirectMediaStoreUri(it) }
+        if (storedUri != null && matchesHistoryRecord(context, storedUri, record)) {
+            return storedUri
+        }
+
+        if (isDirectMediaStoreUri(sourceUri)) {
+            return sourceUri
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val resolved = runCatching { MediaStore.getMediaUri(context, sourceUri) }.getOrNull()
+            if (resolved != null &&
+                resolved.scheme == "content" &&
+                matchesHistoryRecord(context, resolved, record)
+            ) {
                 return resolved
             }
         }
-        return null
+
+        return resolvePickerId(context, sourceUri, record)
     }
 
     /**
@@ -89,10 +114,10 @@ object DeviceMediaHelper {
 
         val requestedEntries = mutableListOf<SentHistoryEntry>()
         val unresolvableEntries = mutableListOf<SentHistoryEntry>()
-        val mediaUris = mutableListOf<Uri>()
+        val mediaUris = linkedSetOf<Uri>()
 
         for (entry in eligible) {
-            val mediaUri = resolveMediaStoreUri(context, entry.record.sourceUri)
+            val mediaUri = resolveMediaStoreUri(context, entry.record)
             if (mediaUri != null) {
                 requestedEntries += entry
                 mediaUris += mediaUri
@@ -108,7 +133,7 @@ object DeviceMediaHelper {
         }
 
         return try {
-            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, mediaUris)
+            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, mediaUris.toList())
             DeleteRequestPreparation.Ready(
                 intentSenderRequest = IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
                 requestedEntries = requestedEntries,
@@ -129,5 +154,79 @@ object DeviceMediaHelper {
             path.contains("/video/media/") ||
             path.contains("/audio/media/") ||
             path.contains("/file/")
+    }
+
+    private fun resolveUnverifiedPickerUri(context: Context, sourceUri: Uri): Uri? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val resolved = runCatching { MediaStore.getMediaUri(context, sourceUri) }.getOrNull()
+            if (resolved != null && resolved.scheme == "content") return resolved
+        }
+
+        val id = MediaStoreUriRules.extractPhotoPickerMediaId(sourceUri.toString()) ?: return null
+        return pickerIdCandidates(context, sourceUri, id)
+            .firstOrNull { candidate ->
+                try {
+                    context.contentResolver.query(
+                        candidate,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        null,
+                        null,
+                        null,
+                    )?.use { it.moveToFirst() } ?: false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+    }
+
+    private fun resolvePickerId(
+        context: Context,
+        sourceUri: Uri,
+        record: UploadHistoryRecord,
+    ): Uri? {
+        val id = MediaStoreUriRules.extractPhotoPickerMediaId(sourceUri.toString()) ?: return null
+        return pickerIdCandidates(context, sourceUri, id)
+            .firstOrNull { matchesHistoryRecord(context, it, record) }
+    }
+
+    private fun pickerIdCandidates(context: Context, sourceUri: Uri, id: Long): List<Uri> {
+        val mimeType = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull()
+        val kind = MediaStoreUriRules.collectionKindForMimeType(mimeType)
+        val collections = when (kind) {
+            MediaStoreCollectionKind.IMAGES -> listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            MediaStoreCollectionKind.VIDEOS -> listOf(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            MediaStoreCollectionKind.OTHER -> listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            )
+        }
+        return collections.map { ContentUris.withAppendedId(it, id) }
+    }
+
+    private fun matchesHistoryRecord(
+        context: Context,
+        uri: Uri,
+        record: UploadHistoryRecord,
+    ): Boolean = try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) {
+                false
+            } else {
+                val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                nameIndex >= 0 &&
+                    sizeIndex >= 0 &&
+                    cursor.getString(nameIndex) == record.displayName &&
+                    (record.sizeBytes <= 0L || cursor.getLong(sizeIndex) == record.sizeBytes)
+            }
+        } ?: false
+    } catch (_: Exception) {
+        false
     }
 }

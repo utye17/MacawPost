@@ -12,6 +12,7 @@ data class UploadHistoryRecord(
     val sentAtEpochMillis: Long,
     val deletedFromPhoneAtEpochMillis: Long? = null,
     val sizeConfirmed: Boolean = true,
+    val mediaStoreUri: String? = null,
 ) {
     val historyKey: String
         get() = "$sourceUri|$remotePath|$sentAtEpochMillis"
@@ -41,6 +42,11 @@ class UploadHistoryStore(context: Context) {
                 } else {
                     null
                 }
+                val mediaStoreUri = if (record.has("mediaStoreUri") && !record.isNull("mediaStoreUri")) {
+                    record.optString("mediaStoreUri").takeIf(String::isNotBlank)
+                } else {
+                    null
+                }
                 val sizeConfirmed = if (record.has("sizeConfirmed") && !record.isNull("sizeConfirmed")) {
                     record.optBoolean("sizeConfirmed", true)
                 } else {
@@ -55,6 +61,7 @@ class UploadHistoryStore(context: Context) {
                         sentAtEpochMillis = sentAtEpochMillis,
                         deletedFromPhoneAtEpochMillis = deletedAt,
                         sizeConfirmed = sizeConfirmed,
+                        mediaStoreUri = mediaStoreUri,
                     ),
                 )
             }
@@ -97,6 +104,11 @@ class UploadHistoryStore(context: Context) {
         .put("sentAtEpochMillis", sentAtEpochMillis)
         .put("sizeConfirmed", sizeConfirmed)
         .apply {
+            if (mediaStoreUri != null) {
+                put("mediaStoreUri", mediaStoreUri)
+            } else {
+                put("mediaStoreUri", JSONObject.NULL)
+            }
             if (deletedFromPhoneAtEpochMillis != null) {
                 put("deletedFromPhoneAtEpochMillis", deletedFromPhoneAtEpochMillis)
             } else {

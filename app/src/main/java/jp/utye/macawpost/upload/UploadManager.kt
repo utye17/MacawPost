@@ -20,6 +20,7 @@ import jp.utye.macawpost.data.buildUploadPath
 import jp.utye.macawpost.data.classifyError
 import jp.utye.macawpost.data.calculateOverallProgress
 import jp.utye.macawpost.upload.folderDestinationFailureMessage
+import jp.utye.macawpost.history.DeviceMediaHelper
 import java.io.IOException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -182,13 +183,16 @@ class UploadManager private constructor(context: Context) {
                     is UploadResult.Uploaded -> result.bytes
                     is UploadResult.SameSizeFileAlreadyExists -> result.bytes
                 }
+                val historyRecord = UploadHistoryRecord(
+                    sourceUri = item.uri.toString(),
+                    displayName = item.displayName,
+                    sizeBytes = uploadedSize,
+                    remotePath = remotePath,
+                    sentAtEpochMillis = System.currentTimeMillis(),
+                )
                 historyStore.record(
-                    UploadHistoryRecord(
-                        sourceUri = item.uri.toString(),
-                        displayName = item.displayName,
-                        sizeBytes = uploadedSize,
-                        remotePath = remotePath,
-                        sentAtEpochMillis = System.currentTimeMillis(),
+                    historyRecord.copy(
+                        mediaStoreUri = DeviceMediaHelper.resolveMediaStoreUri(appContext, historyRecord)?.toString(),
                     ),
                 )
                 updateItem(item.id) {
