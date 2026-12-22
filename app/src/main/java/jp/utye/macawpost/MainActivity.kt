@@ -1,6 +1,7 @@
 package jp.utye.macawpost
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -61,6 +62,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import jp.utye.macawpost.R
 import jp.utye.macawpost.data.SharedEntry
 import jp.utye.macawpost.data.calculateOverallProgress
+import jp.utye.macawpost.history.DeleteRequestPreparation
+import jp.utye.macawpost.history.DeviceMediaHelper
+import jp.utye.macawpost.history.SentHistoryEntry
+import jp.utye.macawpost.history.SentHistoryScreen
 import jp.utye.macawpost.upload.UploadItem
 import jp.utye.macawpost.upload.UploadDestination
 import jp.utye.macawpost.upload.UploadState
@@ -73,6 +78,12 @@ class MainActivity : ComponentActivity() {
     private var pendingUploadUris: List<Uri> = emptyList()
     private var pendingUploadDestination: UploadDestination = UploadDestination.FamilyFolder
     private var pickerUploadDestination: UploadDestination = UploadDestination.FamilyFolder
+
+    private val systemDeleteLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        viewModel.finishSystemDelete(cancelled = result.resultCode != Activity.RESULT_OK)
+    }
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -136,6 +147,7 @@ class MainActivity : ComponentActivity() {
                     }
                     BackHandler(
                         enabled = state is AppState.TextView ||
+                            state is AppState.SentHistory ||
                             (state as? AppState.Listing)?.currentPath?.isNotEmpty() == true,
                     ) {
                         viewModel.goBack()
@@ -155,6 +167,7 @@ class MainActivity : ComponentActivity() {
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                                 )
                             },
+                            onOpenSentHistory = viewModel::openSentHistory,
                             onRetryUpload = viewModel::retryUpload,
                             onWifiOnlyChange = viewModel::setWifiOnly,
                             onRetry = viewModel::retryListing,
@@ -165,6 +178,36 @@ class MainActivity : ComponentActivity() {
                             state = currentState,
                             onBack = viewModel::goBack,
                             onCopy = viewModel::markTextCopied,
+                        )
+                        is AppState.SentHistory -> SentHistoryScreen(
+                            state = currentState,
+                            onBack = viewModel::goBack,
+                            onToggleSelect = viewModel::toggleHistorySelection,
+                            onDeleteSingle = viewModel::requestSingleDelete,
+                            onDeleteSelected = viewModel::requestSelectedDelete,
+                            onConfirmDelete = { targets ->
+                                when (val preparation = DeviceMediaHelper.prepareDeleteRequest(this, targets)) {
+                                    is DeleteRequestPreparation.Ready -> {
+                                        viewModel.beginSystemDelete(
+                                            requestedEntries = preparation.requestedEntries,
+                                            unresolvableEntries = preparation.unresolvableEntries,
+                                        )
+                                        try {
+                                            systemDeleteLauncher.launch(preparation.intentSenderRequest)
+                                        } catch (_: Exception) {
+                                            viewModel.clearPendingSystemDelete()
+                                            viewModel.showSentHistoryMessage(
+                                                "システム削除確認を開けませんでした。写真アプリから削除してください。",
+                                            )
+                                        }
+                                    }
+                                    is DeleteRequestPreparation.Unavailable -> {
+                                        viewModel.showSentHistoryMessage(preparation.message)
+                                    }
+                                }
+                            },
+                            onCancelDelete = viewModel::cancelDeleteConfirmation,
+                            formatFileSize = { it.asFileSize() },
                         )
                     }
                 }
@@ -252,6 +295,7 @@ private fun ListingScreen(
     state: AppState.Listing,
     uploadState: UploadState,
     onPickMedia: (UploadDestination) -> Unit,
+    onOpenSentHistory: () -> Unit,
     onRetryUpload: (String) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
@@ -287,6 +331,14 @@ private fun ListingScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text("写真・動画を送る")
+            }
+            OutlinedButton(
+                onClick = onOpenSentHistory,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Text("送信済み")
             }
             if (state.currentPath.isNotEmpty()) {
                 OutlinedButton(
