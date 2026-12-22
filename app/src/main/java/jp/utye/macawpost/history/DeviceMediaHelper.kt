@@ -1,5 +1,6 @@
 package jp.utye.macawpost.history
 
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
@@ -37,39 +38,40 @@ object DeviceMediaHelper {
     }
 
     /**
-     * 削除向け解決。保存済みURIや間接解決したURIは、履歴のサイズと内容で照合する。
+     * 削除向けの候補解決。候補URIの読み取り照合は行わない。
      */
     suspend fun resolveMediaStoreUri(context: Context, record: UploadHistoryRecord): Uri? =
         withContext(Dispatchers.IO) {
-            resolveMediaStoreUriOnIo(context, record)
+            resolveMediaStoreUrisOnIo(context, record).firstOrNull()
         }
 
-    private fun resolveMediaStoreUriOnIo(context: Context, record: UploadHistoryRecord): Uri? {
-        val sourceUri = runCatching { record.sourceUri.toUri() }.getOrNull() ?: return null
-        if (sourceUri.scheme != "content") return null
-
+    private fun resolveMediaStoreUrisOnIo(context: Context, record: UploadHistoryRecord): List<Uri> {
         val storedUri = record.mediaStoreUri
             ?.let { runCatching { it.toUri() }.getOrNull() }
-            ?.takeIf { it.scheme == "content" && isDirectMediaStoreUri(it) }
-        if (storedUri != null && matchesHistoryRecord(context, storedUri, record)) {
-            return storedUri
+                ?.takeIf { it.scheme == "content" }
+        if (storedUri != null) {
+            return listOf(storedUri)
         }
 
+            val sourceUri = runCatching { record.sourceUri.toUri() }.getOrNull() ?: return emptyList()
+            if (sourceUri.scheme != "content") return emptyList()
+
         if (isDirectMediaStoreUri(sourceUri)) {
-            return sourceUri.takeIf { matchesHistoryRecord(context, it, record) }
+            return listOf(sourceUri)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val resolved = runCatching { MediaStore.getMediaUri(context, sourceUri) }.getOrNull()
-            if (resolved != null &&
-                resolved.scheme == "content" &&
-                matchesHistoryRecord(context, resolved, record)
-            ) {
-                return resolved
+            if (resolved != null) {
+                return listOf(resolved)
             }
         }
 
-        return resolvePickerId(context, sourceUri, record)
+        // Photo Picker の grant は元 URI にだけ有効で、IDから組み直した MediaStore URI は
+        // 権限なしアプリから query / open できない。事前の読み取り照合はせず、
+        // 安全性はシステム削除確認と削除後の picker URI による照合に委ねる。
+        val id = MediaStoreUriRules.extractPhotoPickerMediaId(sourceUri.toString()) ?: return emptyList()
+        return pickerIdCandidates(context, sourceUri, id)
     }
 
     /**
@@ -129,12 +131,13 @@ object DeviceMediaHelper {
         val requestedEntries = mutableListOf<SentHistoryEntry>()
         val unresolvableEntries = mutableListOf<SentHistoryEntry>()
         val mediaUris = linkedSetOf<Uri>()
+        val entryCandidates = mutableListOf<Pair<SentHistoryEntry, List<Uri>>>()
 
         for (entry in eligible) {
-            val mediaUri = resolveMediaStoreUriOnIo(context, entry.record)
-            if (mediaUri != null) {
-                requestedEntries += entry
-                mediaUris += mediaUri
+            val candidates = resolveMediaStoreUrisOnIo(context, entry.record)
+            if (candidates.isNotEmpty()) {
+                entryCandidates += entry to candidates
+                mediaUris += candidates
             } else {
                 unresolvableEntries += entry
             }
@@ -146,18 +149,57 @@ object DeviceMediaHelper {
             )
         }
 
-        return try {
-            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, mediaUris.toList())
+        val successfulRequest = createDeleteRequestWithFallback(context, mediaUris.toList())
+        return if (successfulRequest == null) {
+            DeleteRequestPreparation.Unavailable(
+                "システム削除確認を開けませんでした。写真アプリから削除してください。",
+            )
+        } else {
+            val (acceptedUris, pendingIntent) = successfulRequest
+            val acceptedUriSet = acceptedUris.toSet()
+            for ((entry, candidates) in entryCandidates) {
+                if (candidates.any { it in acceptedUriSet }) {
+                    requestedEntries += entry
+                } else {
+                    unresolvableEntries += entry
+                }
+            }
             DeleteRequestPreparation.Ready(
                 intentSenderRequest = IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
                 requestedEntries = requestedEntries,
                 unresolvableEntries = unresolvableEntries,
             )
-        } catch (_: Exception) {
-            DeleteRequestPreparation.Unavailable(
-                "システム削除確認を開けませんでした。写真アプリから削除してください。",
-            )
         }
+    }
+
+    private fun createDeleteRequestWithFallback(
+        context: Context,
+        mediaUris: List<Uri>,
+    ): Pair<List<Uri>, PendingIntent>? {
+        var candidates = mediaUris
+        while (candidates.isNotEmpty()) {
+            try {
+                return candidates to MediaStore.createDeleteRequest(context.contentResolver, candidates)
+            } catch (_: Exception) {
+                val reducedRequest = candidates.indices.firstNotNullOfOrNull { excludedIndex ->
+                    val reduced = candidates.filterIndexed { index, _ -> index != excludedIndex }
+                    if (reduced.isEmpty()) {
+                        null
+                    } else {
+                        try {
+                            reduced to MediaStore.createDeleteRequest(context.contentResolver, reduced)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+                if (reducedRequest != null) {
+                    return reducedRequest
+                }
+                candidates = candidates.dropLast(1)
+            }
+        }
+        return null
     }
 
     private fun isDirectMediaStoreUri(uri: Uri): Boolean {
@@ -193,16 +235,6 @@ object DeviceMediaHelper {
             }
     }
 
-    private fun resolvePickerId(
-        context: Context,
-        sourceUri: Uri,
-        record: UploadHistoryRecord,
-    ): Uri? {
-        val id = MediaStoreUriRules.extractPhotoPickerMediaId(sourceUri.toString()) ?: return null
-        return pickerIdCandidates(context, sourceUri, id)
-            .firstOrNull { matchesHistoryRecord(context, it, record) }
-    }
-
     private fun pickerIdCandidates(context: Context, sourceUri: Uri, id: Long): List<Uri> {
         val mimeType = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull()
         val kind = MediaStoreUriRules.collectionKindForMimeType(mimeType)
@@ -215,40 +247,5 @@ object DeviceMediaHelper {
             )
         }
         return collections.map { ContentUris.withAppendedId(it, id) }
-    }
-
-    private fun matchesHistoryRecord(
-        context: Context,
-        uri: Uri,
-        record: UploadHistoryRecord,
-    ): Boolean = try {
-        context.contentResolver.query(
-            uri,
-            arrayOf(MediaStore.MediaColumns.SIZE),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
-            if (!cursor.moveToFirst()) {
-                false
-            } else {
-                val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                if (record.sizeBytes > 0L &&
-                    (sizeIndex < 0 || cursor.isNull(sizeIndex) || cursor.getLong(sizeIndex) != record.sizeBytes)
-                ) {
-                    false
-                } else {
-                    // 実機で picker の表示名と MediaStore の表示名が異なる場合を確認したため、名前は照合に使わない。
-                    val sourceUri = record.sourceUri.toUri()
-                    context.contentResolver.openInputStream(sourceUri)?.use { source ->
-                        context.contentResolver.openInputStream(uri)?.use { candidate ->
-                            streamsHaveSameSha256(source, candidate)
-                        }
-                    } ?: false
-                }
-            }
-        } ?: false
-    } catch (_: Exception) {
-        false
     }
 }
