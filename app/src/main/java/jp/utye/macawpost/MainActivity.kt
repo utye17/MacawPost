@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import jp.utye.macawpost.upload.UploadState
 import jp.utye.macawpost.upload.UploadStatus
 import jp.utye.macawpost.upload.isShownInUploadStatusArea
 import jp.utye.macawpost.upload.uploadCompletionToastText
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -134,6 +136,7 @@ class MainActivity : ComponentActivity() {
                     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
                     val lifecycleOwner = LocalLifecycleOwner.current
                     val context = LocalContext.current
+                    val coroutineScope = rememberCoroutineScope()
                     LaunchedEffect(viewModel, lifecycleOwner) {
                         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                             viewModel.completedUploadEvents.collect { event ->
@@ -186,23 +189,25 @@ class MainActivity : ComponentActivity() {
                             onDeleteSingle = viewModel::requestSingleDelete,
                             onDeleteSelected = viewModel::requestSelectedDelete,
                             onConfirmDelete = { targets ->
-                                when (val preparation = DeviceMediaHelper.prepareDeleteRequest(this, targets)) {
-                                    is DeleteRequestPreparation.Ready -> {
-                                        viewModel.beginSystemDelete(
-                                            requestedEntries = preparation.requestedEntries,
-                                            unresolvableEntries = preparation.unresolvableEntries,
-                                        )
-                                        try {
-                                            systemDeleteLauncher.launch(preparation.intentSenderRequest)
-                                        } catch (_: Exception) {
-                                            viewModel.clearPendingSystemDelete()
-                                            viewModel.showSentHistoryMessage(
-                                                "システム削除確認を開けませんでした。写真アプリから削除してください。",
+                                coroutineScope.launch {
+                                    when (val preparation = DeviceMediaHelper.prepareDeleteRequest(this@MainActivity, targets)) {
+                                        is DeleteRequestPreparation.Ready -> {
+                                            viewModel.beginSystemDelete(
+                                                requestedEntries = preparation.requestedEntries,
+                                                unresolvableEntries = preparation.unresolvableEntries,
                                             )
+                                            try {
+                                                systemDeleteLauncher.launch(preparation.intentSenderRequest)
+                                            } catch (_: Exception) {
+                                                viewModel.clearPendingSystemDelete()
+                                                viewModel.showSentHistoryMessage(
+                                                    "システム削除確認を開けませんでした。写真アプリから削除してください。",
+                                                )
+                                            }
                                         }
-                                    }
-                                    is DeleteRequestPreparation.Unavailable -> {
-                                        viewModel.showSentHistoryMessage(preparation.message)
+                                        is DeleteRequestPreparation.Unavailable -> {
+                                            viewModel.showSentHistoryMessage(preparation.message)
+                                        }
                                     }
                                 }
                             },

@@ -8,6 +8,8 @@ import android.provider.MediaStore
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.net.toUri
 import jp.utye.macawpost.data.UploadHistoryRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 sealed interface DeleteRequestPreparation {
     data class Ready(
@@ -35,9 +37,14 @@ object DeviceMediaHelper {
     }
 
     /**
-     * 削除向け解決。保存済みURIや間接解決したURIは、履歴の名前とサイズで照合する。
+     * 削除向け解決。保存済みURIや間接解決したURIは、履歴のサイズと内容で照合する。
      */
-    fun resolveMediaStoreUri(context: Context, record: UploadHistoryRecord): Uri? {
+    suspend fun resolveMediaStoreUri(context: Context, record: UploadHistoryRecord): Uri? =
+        withContext(Dispatchers.IO) {
+            resolveMediaStoreUriOnIo(context, record)
+        }
+
+    private fun resolveMediaStoreUriOnIo(context: Context, record: UploadHistoryRecord): Uri? {
         val sourceUri = runCatching { record.sourceUri.toUri() }.getOrNull() ?: return null
         if (sourceUri.scheme != "content") return null
 
@@ -49,7 +56,7 @@ object DeviceMediaHelper {
         }
 
         if (isDirectMediaStoreUri(sourceUri)) {
-            return sourceUri
+            return sourceUri.takeIf { matchesHistoryRecord(context, it, record) }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -97,7 +104,14 @@ object DeviceMediaHelper {
      * Android 11 (API 30) 以降でシステム標準の削除確認 (MediaStore.createDeleteRequest) を構築する。
      * API 30 未満では確認なしの自動削除を絶対に行わず、案内メッセージを返す。
      */
-    fun prepareDeleteRequest(
+    suspend fun prepareDeleteRequest(
+        context: Context,
+        targets: List<SentHistoryEntry>,
+    ): DeleteRequestPreparation = withContext(Dispatchers.IO) {
+        prepareDeleteRequestOnIo(context, targets)
+    }
+
+    private fun prepareDeleteRequestOnIo(
         context: Context,
         targets: List<SentHistoryEntry>,
     ): DeleteRequestPreparation {
@@ -117,7 +131,7 @@ object DeviceMediaHelper {
         val mediaUris = linkedSetOf<Uri>()
 
         for (entry in eligible) {
-            val mediaUri = resolveMediaStoreUri(context, entry.record)
+            val mediaUri = resolveMediaStoreUriOnIo(context, entry.record)
             if (mediaUri != null) {
                 requestedEntries += entry
                 mediaUris += mediaUri
@@ -210,7 +224,7 @@ object DeviceMediaHelper {
     ): Boolean = try {
         context.contentResolver.query(
             uri,
-            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+            arrayOf(MediaStore.MediaColumns.SIZE),
             null,
             null,
             null,
@@ -218,12 +232,20 @@ object DeviceMediaHelper {
             if (!cursor.moveToFirst()) {
                 false
             } else {
-                val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                nameIndex >= 0 &&
-                    sizeIndex >= 0 &&
-                    cursor.getString(nameIndex) == record.displayName &&
-                    (record.sizeBytes <= 0L || cursor.getLong(sizeIndex) == record.sizeBytes)
+                if (record.sizeBytes > 0L &&
+                    (sizeIndex < 0 || cursor.isNull(sizeIndex) || cursor.getLong(sizeIndex) != record.sizeBytes)
+                ) {
+                    false
+                } else {
+                    // 実機で picker の表示名と MediaStore の表示名が異なる場合を確認したため、名前は照合に使わない。
+                    val sourceUri = record.sourceUri.toUri()
+                    context.contentResolver.openInputStream(sourceUri)?.use { source ->
+                        context.contentResolver.openInputStream(uri)?.use { candidate ->
+                            streamsHaveSameSha256(source, candidate)
+                        }
+                    } ?: false
+                }
             }
         } ?: false
     } catch (_: Exception) {

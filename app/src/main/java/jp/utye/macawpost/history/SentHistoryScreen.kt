@@ -108,7 +108,7 @@ fun SentHistoryScreen(
                         contentColor = MaterialTheme.colorScheme.onError,
                     ),
                 ) {
-                    Text("まとめて削除")
+                    Text("まとめてスマホから削除")
                 }
             }
         }
@@ -225,7 +225,7 @@ private fun SentHistoryRow(
         }
         if (entry.canDeleteFromPhone) {
             OutlinedButton(onClick = onDeleteSingle) {
-                Text("削除")
+                Text("スマホから削除")
             }
         }
     }
